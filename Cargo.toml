@@ -1,0 +1,22 @@
+[package]
+name = "camstream-rs"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+
+axum = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+env_logger = "0.11"
+log = "0.4"
+
+gstreamer = "0.24"
+gstreamer-webrtc = "0.24"
+gstreamer-video = "0.24"
+gstreamer-sdp = "0.24"
+anyhow = "1"
+hyper = "1.8.1"
+glib = "0.21"
+
