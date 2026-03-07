@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Camera Stream - WebRTC</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+        }
+
+        .container {
+            background: white;
+            border-radius: 16px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            max-width: 1000px;
+            width: 100%;
+            padding: 40px;
+        }
+
+        h1 {
+            text-align: center;
+            color: #333;
+            margin-bottom: 4px;
+            font-size: 28px;
+        }
+
+        .client-id-label {
+            text-align: center;
+            color: #aaa;
+            font-size: 12px;
+            font-family: 'Courier New', monospace;
+            margin-bottom: 26px;
+        }
+
+        .video-container {
+            position: relative;
+            background: #000;
+            border-radius: 12px;
+            overflow: hidden;
+            margin-bottom: 30px;
+            aspect-ratio: 16 / 9;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        video {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+
+        .video-placeholder {
+            color: #999;
+            font-size: 18px;
+            text-align: center;
+        }
+
+        .controls {
+            display: flex;
+            gap: 15px;
+            justify-content: center;
+            flex-wrap: wrap;
+        }
+
+        button {
+            padding: 12px 28px;
+            font-size: 16px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: 600;
+            transition: all 0.3s ease;
+        }
+
+        .btn-primary {
+            background: #667eea;
+            color: white;
+        }
+
+        .btn-primary:hover {
+            background: #5568d3;
+            transform: translateY(-2px);
+            box-shadow: 0 8px 20px rgba(102, 126, 234, 0.4);
+        }
+
+        .btn-primary:active {
+            transform: translateY(0);
+        }
+
+        .btn-danger {
+            background: #f85032;
+            color: white;
+        }
+
+        .btn-danger:hover {
+            background: #e63a1f;
+            transform: translateY(-2px);
+            box-shadow: 0 8px 20px rgba(248, 80, 50, 0.4);
+        }
+
+        .status {
+            text-align: center;
+            margin-top: 20px;
+            padding: 15px;
+            border-radius: 8px;
+            font-weight: 500;
+        }
+
+        .status.connecting {
+            background: #fef3c7;
+            color: #92400e;
+        }
+
+        .status.connected {
+            background: #dcfce7;
+            color: #166534;
+        }
+
+        .status.error {
+            background: #fee2e2;
+            color: #991b1b;
+        }
+
+        .status.disconnected {
+            background: #e5e7eb;
+            color: #374151;
+        }
+
+        .stats {
+            margin-top: 20px;
+            padding: 15px;
+            background: #f9fafb;
+            border-radius: 8px;
+            font-size: 14px;
+            color: #666;
+            font-family: 'Courier New', monospace;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+
+        .stats-item {
+            margin: 5px 0;
+        }
+
+        .stats-label {
+            font-weight: 600;
+            color: #333;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎥 Live Camera Stream</h1>
+        <div class="client-id-label" id="clientIdLabel"></div>
+
+        <div class="video-container">
+            <video id="video" autoplay playsinline muted></video>
+            <div class="video-placeholder" id="placeholder">Loading stream...</div>
+        </div>
+
+        <div class="controls">
+            <button class="btn-primary" onclick="startStream()">Start Stream</button>
+            <button class="btn-danger" onclick="stopStream()">Stop Stream</button>
+        </div>
+
+        <div class="status disconnected" id="status">
+            <span id="statusText">Disconnected</span>
+        </div>
+
+        <div class="stats" id="stats" style="display: none;">
+            <div class="stats-item">
+                <span class="stats-label">Connection State:</span>
+                <span id="connectionState">-</span>
+            </div>
+            <div class="stats-item">
+                <span class="stats-label">ICE Connection State:</span>
+                <span id="iceConnectionState">-</span>
+            </div>
+            <div class="stats-item">
+                <span class="stats-label">ICE Gathering State:</span>
+                <span id="iceGatheringState">-</span>
+            </div>
+            <div class="stats-item">
+                <span class="stats-label">Signaling State:</span>
+                <span id="signalingState">-</span>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ── Unique client ID ─────────────────────────────────────────────────
+        // Stable per tab via sessionStorage — reused on refresh so the server
+        // doesn't accumulate stale pipeline branches.
+        let CLIENT_ID = sessionStorage.getItem('wsClientId');
+        if (!CLIENT_ID) {
+            CLIENT_ID = 'browser-' + Math.random().toString(36).slice(2, 10);
+            sessionStorage.setItem('wsClientId', CLIENT_ID);
+        }
+        document.getElementById('clientIdLabel').textContent = 'Client ID: ' + CLIENT_ID;
+
+        // ── State ────────────────────────────────────────────────────────────
+        let peerConnection = null;
+        let ws             = null;
+
+        const videoElement  = document.getElementById('video');
+        const statusElement = document.getElementById('status');
+        const statusText    = document.getElementById('statusText');
+        const placeholder   = document.getElementById('placeholder');
+        const statsElement  = document.getElementById('stats');
+
+        const ICE_SERVERS = [
+            { urls: ['stun:stun.l.google.com:19302'] },
+            { urls: ['stun:stun1.l.google.com:19302'] },
+            { urls: ['stun:stun2.l.google.com:19302'] },
+        ];
+
+        // ── WebSocket signaling ──────────────────────────────────────────────
+        function openSignaling() {
+            return new Promise((resolve, reject) => {
+                // Uses location.hostname so it works for both:
+                //   localhost:8080  (same machine)
+                //   192.168.x.x:8080  (other devices on the LAN)
+                const host = location.hostname;
+                const url  = `ws://${host}:3030/ws/browser/${CLIENT_ID}`;
+                console.log('[ws] Connecting to', url);
+
+                ws = new WebSocket(url);
+
+                ws.onopen = () => {
+                    console.log('[ws] Signaling connected');
+                    resolve();
+                };
+
+                ws.onerror = (e) => {
+                    console.error('[ws] Error', e);
+                    reject(new Error('WebSocket connection failed — is the server running?'));
+                };
+
+                ws.onclose = () => {
+                    console.log('[ws] Closed');
+                    if (peerConnection && peerConnection.connectionState !== 'closed') {
+                        updateStatus('error', 'Signaling connection lost');
+                    }
+                };
+
+                ws.onmessage = async (event) => {
+                    let msg;
+                    try { msg = JSON.parse(event.data); }
+                    catch { console.warn('[ws] Non-JSON frame', event.data); return; }
+
+                    // SDP offer from GStreamer
+                    if (msg.sdp && msg.sdp.type === 'offer') {
+                        console.log('[webrtc] Received SDP offer');
+                        await peerConnection.setRemoteDescription(
+                            new RTCSessionDescription(msg.sdp)
+                        );
+                        const answer = await peerConnection.createAnswer();
+                        await peerConnection.setLocalDescription(answer);
+                        sendSignal({ sdp: { type: 'answer', sdp: peerConnection.localDescription.sdp } });
+                        return;
+                    }
+
+                    // ICE candidate from GStreamer
+                    if (msg.candidate) {
+                        try {
+                            await peerConnection.addIceCandidate(new RTCIceCandidate({
+                                candidate:     msg.candidate.candidate,
+                                sdpMLineIndex: msg.candidate.sdpMLineIndex,
+                            }));
+                            console.log('[webrtc] Added remote ICE candidate');
+                        } catch (e) {
+                            console.warn('[webrtc] addIceCandidate error', e);
+                        }
+                    }
+                };
+            });
+        }
+
+        function sendSignal(obj) {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify(obj));
+            }
+        }
+
+        // ── Start / Stop ─────────────────────────────────────────────────────
+        async function startStream() {
+            if (peerConnection) {
+                console.log('Already connected');
+                return;
+            }
+
+            try {
+                updateStatus('connecting', 'Connecting to WebRTC server...');
+
+                // 1. Open WebSocket — triggers add_peer() on the Rust server
+                await openSignaling();
+
+                // 2. Create PeerConnection
+                peerConnection = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+
+                // Receive-only video
+                peerConnection.addTransceiver('video', { direction: 'recvonly' });
+
+                // Forward our ICE candidates to the server
+                peerConnection.onicecandidate = (event) => {
+                    if (event.candidate) {
+                        console.log('[webrtc] Local ICE candidate:', event.candidate);
+                        sendSignal({
+                            candidate: {
+                                candidate:     event.candidate.candidate,
+                                sdpMLineIndex: event.candidate.sdpMLineIndex,
+                            }
+                        });
+                    }
+                };
+
+                peerConnection.onconnectionstatechange = () => {
+                    console.log('[webrtc] Connection state:', peerConnection.connectionState);
+                    updateConnectionStats();
+                    if (peerConnection.connectionState === 'failed') {
+                        updateStatus('error', 'Connection failed — try again');
+                        stopStream();
+                    }
+                };
+
+                peerConnection.oniceconnectionstatechange = () => {
+                    console.log('[webrtc] ICE state:', peerConnection.iceConnectionState);
+                    updateConnectionStats();
+                };
+
+                peerConnection.onsignalingstatechange = () => {
+                    console.log('[webrtc] Signaling state:', peerConnection.signalingState);
+                    updateConnectionStats();
+                };
+
+                // Remote track → show video
+                peerConnection.ontrack = (event) => {
+                    console.log('[webrtc] Remote track received:', event.track.kind);
+                    videoElement.srcObject = event.streams[0];
+                    placeholder.style.display = 'none';
+                    videoElement.style.display = 'block';
+                    updateStatus('connected', 'Connected to camera stream');
+                };
+
+                // Server sends SDP offer via WebSocket once the pipeline branch
+                // is ready — handled in ws.onmessage above.
+
+            } catch (error) {
+                console.error('[startStream] Error:', error);
+                updateStatus('error', `Error: ${error.message}`);
+                stopStream();
+            }
+        }
+
+        function stopStream() {
+            if (ws)             { ws.close();  ws = null; }
+            if (peerConnection) { peerConnection.close(); peerConnection = null; }
+
+            videoElement.srcObject     = null;
+            placeholder.style.display  = 'block';
+            videoElement.style.display = 'none';
+            statsElement.style.display = 'none';
+            updateStatus('disconnected', 'Disconnected');
+        }
+
+        // ── UI helpers ───────────────────────────────────────────────────────
+        function updateStatus(type, message) {
+            statusElement.className = `status ${type}`;
+            statusText.textContent  = message;
+        }
+
+        function updateConnectionStats() {
+            if (!peerConnection) return;
+            statsElement.style.display = 'block';
+            document.getElementById('connectionState').textContent   = peerConnection.connectionState;
+            document.getElementById('iceConnectionState').textContent = peerConnection.iceConnectionState;
+            document.getElementById('iceGatheringState').textContent  = peerConnection.iceGatheringState;
+            document.getElementById('signalingState').textContent     = peerConnection.signalingState;
+        }
+
+        window.addEventListener('beforeunload', stopStream);
+    </script>
+</body>
+</html>
